@@ -22,6 +22,9 @@
 #include <algorithm>
 #include <thread>
 #include <chrono>
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+#include <cstdio>
+#endif
 
 // DOCA includes
 #include <doca_pe.h>
@@ -145,6 +148,17 @@ nixlDocaMemosProgressEngine::taskCompletionCallback(
             }
         }
 
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+        // Diagnostic host completion failure, after a real batched DOCA GET.
+        // Inject the last fragment so split-object aggregation is exercised.
+        if (!is_cancelled && task_ctx->isRetrieve && task_ctx->injectGetError) {
+            entry_status = NIXL_ERR_BACKEND;
+            if (req_h->overallStatus_ == NIXL_IN_PROG) {
+                req_h->overallStatus_ = entry_status;
+            }
+            std::fprintf(stderr, "NIXL_CMX_FAULT failed_get task=%zu\n", task_index);
+        }
+#endif
         if (req_h->entryResults_) {
             req_h->entryResults_->complete(task_index, entry_status);
         }

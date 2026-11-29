@@ -50,6 +50,16 @@ int main() {
     mask.beginWrite(&committed, {"aabb"});
     mask.finishWrite(&committed, true);
     assert(mask.maskExists("aabb", true));
+    setenv("NIXL_CMX_FAULT_PHASE", "get", 1);
+    arm("get", 1);
+    mask.refresh();
+    assert(!mask.maskExists("aabb", true));
+    assert(!mask.maskExists("aabb", true)); // EXISTS stays real/positive.
+    assert(mask.blockRead("aabb"));
+    mask.beginWrite(&committed, {"aabb"});
+    mask.finishWrite(&committed, true);
+    assert(!mask.blockRead("aabb"));
+    unsetenv("NIXL_CMX_FAULT_PHASE");
     std::filesystem::remove(path);
     nixl::testing::CmxFaultMask disabled("");
     assert(!disabled.maskExists("aabb", true));

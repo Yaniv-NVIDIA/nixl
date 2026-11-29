@@ -100,3 +100,21 @@ failed/successful/stale PUT settlement, repeat-after-PUT and concurrent access. 
 cover exact request-rate selection, stable victim selection and shared-key
 rejection. Hardware smoke evidence should additionally show NOT_FOUND through
 EXISTS, failed GET, healthy-object retrieval, and restoration by a real PUT.
+
+### GET completion injection
+
+Set `NIXL_CMX_FAULT_PHASE=get` in a diagnostic build compiled with
+`NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION`. The default remains EXISTS masking.
+The same manifest selects objects and frequencies; the GET option leaves
+positive existence replies intact, performs the real batched DOCA reads, then
+injects a host completion error for the selected object's last physical
+fragment. Other descriptors in the batch retain their actual completion
+results. It does not alter firmware or SNAP, and is not a hardware-error test.
+Normal PUT completion clears the virtual loss (or rearms a `repeat` entry).
+No injection environment variables are consulted in production builds.
+
+Per-object propagation requires the API in
+[NIXL #1274](https://github.com/ai-dynamo/nixl/pull/1274), currently qualified
+against head `5c82545710a41601dab59820f122b634102f7bc8`. An older SDK/backend
+continues to report aggregate status, so a failed batch conservatively fails
+all descriptors whose success cannot be established.

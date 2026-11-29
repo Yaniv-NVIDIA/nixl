@@ -555,6 +555,9 @@ nixlDocaMemosEngine::prepXfer(const nixl_xfer_op_t &operation,
 #ifdef NIXL_DOCA_MEMOS_HAS_XFER_EVENTS
     std::vector<size_t> task_to_entry;
 #endif
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+    std::vector<size_t> injected_tasks;
+#endif
     for (int i = 0; i < desc_count; i++) {
         const auto &local_desc = local[i];
         if (local_desc.len > chunk_size && maxKeyLen_ < DOCA_MEMOS_MAX_OBJECT_KEY_LEN) {
@@ -565,7 +568,8 @@ nixlDocaMemosEngine::prepXfer(const nixl_xfer_op_t &operation,
             return NIXL_ERR_INVALID_PARAM;
         }
 #ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
-        if (operation == NIXL_READ && testFaults().blockRead(testKey(kv_md->objKey))) {
+        if (operation == NIXL_READ && !testFaults().getPhase() &&
+            testFaults().blockRead(testKey(kv_md->objKey))) {
             return NIXL_ERR_NOT_FOUND;
         }
 #endif
@@ -596,6 +600,12 @@ nixlDocaMemosEngine::prepXfer(const nixl_xfer_op_t &operation,
             offset += length;
             ++chunk;
         } while (offset < local_desc.len);
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+        if (operation == NIXL_READ && testFaults().getPhase() &&
+            testFaults().blockRead(testKey(kv_md->objKey))) {
+            injected_tasks.push_back(req_h->valueIovecs_.size() - 1);
+        }
+#endif
     }
     req_h->taskContexts_.resize(req_h->valueIovecs_.size());
 #ifdef NIXL_DOCA_MEMOS_HAS_XFER_EVENTS
@@ -603,6 +613,11 @@ nixlDocaMemosEngine::prepXfer(const nixl_xfer_op_t &operation,
     if (req_h->trackFlags_) {
         req_h->entryResults_ =
             std::make_unique<nixlDocaMemosEntryResults>(std::move(task_to_entry), desc_count);
+    }
+#endif
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+    for (size_t task : injected_tasks) {
+        req_h->taskContexts_[task].injectGetError = true;
     }
 #endif
     NIXL_DEBUG << "Prepared transfer: operation=" << operation << ", " << req_h->valueIovecs_.size()

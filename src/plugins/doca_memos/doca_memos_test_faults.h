@@ -20,6 +20,14 @@ class CmxFaultMask {
 public:
     explicit CmxFaultMask(std::string manifest) : manifest_(std::move(manifest)) { reload(); }
 
+    // Default remains EXISTS masking; GET mode leaves queries unchanged and
+    // injects a terminal failure into the host retrieve callback instead.
+    bool
+    getPhase() const {
+        const char *phase = std::getenv("NIXL_CMX_FAULT_PHASE");
+        return phase && std::strcmp(phase, "get") == 0;
+    }
+
     // Called once per NIXL query/prepare batch, not once per object.
     void refresh() {
         std::lock_guard<std::mutex> guard(mutex_);
@@ -36,8 +44,8 @@ public:
             trace("pass_exists", key);
             return false;
         }
-        trace("missing_exists", key);
-        return true;
+        trace(getPhase() ? "armed_get" : "missing_exists", key);
+        return !getPhase();
     }
 
     bool blockRead(const std::string &key) {

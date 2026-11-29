@@ -64,6 +64,9 @@ struct docaMemosTaskContext {
     size_t taskIndex;
     bool isRetrieve = false;
     size_t expectedValueLen = 0;
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+    bool injectGetError = false;
+#endif
 };
 
 class nixlDocaMemosBackendReqH : public nixlBackendReqH {
