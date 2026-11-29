@@ -17,6 +17,10 @@
 
 #include "doca_memos_backend.h"
 #include "doca_memos_transfer_limit.h"
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+#include "doca_memos_test_faults.h"
+#include <cstdlib>
+#endif
 
 #include "common/backend.h"
 #include "common/nixl_log.h"
@@ -41,6 +45,24 @@
 #include <doca_error.h>
 
 namespace {
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+nixl::testing::CmxFaultMask &testFaults() {
+    const char *path = std::getenv("NIXL_CMX_FAULT_MANIFEST");
+    static nixl::testing::CmxFaultMask faults(path ? path : "");
+    return faults;
+}
+
+std::string testKey(const docaMemosKey &key) {
+    constexpr char hex[] = "0123456789abcdef";
+    std::string result;
+    for (uint32_t i = 0; i < key.keyLen; ++i) {
+        result.push_back(hex[key.key[i] >> 4]);
+        result.push_back(hex[key.key[i] & 15]);
+    }
+    return result;
+}
+#endif
+
 
 // Metadata for OBJ_SEG memory
 class nixlDocaMemosMetadata : public nixlBackendMD {
@@ -485,7 +507,19 @@ nixlDocaMemosEngine::deregisterMem(nixlBackendMD *meta) {
 nixl_status_t
 nixlDocaMemosEngine::queryMem(const nixl_reg_dlist_t &descs,
                               std::vector<nixl_query_resp_t> &resp) const {
-    return progressEngine_->queryMem(descs, resp, convertKeyTo128bit_, maxKeyLen_);
+    auto status = progressEngine_->queryMem(descs, resp, convertKeyTo128bit_, maxKeyLen_);
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+    if (status == NIXL_SUCCESS) {
+        for (int i = 0; i < descs.descCount(); ++i) {
+            docaMemosKey key;
+            if (resolveMemosKey(descs[i].devId, descs[i].metaInfo, key,
+                                convertKeyTo128bit_, maxKeyLen_) &&
+                testFaults().maskExists(testKey(key), resp[i].has_value()))
+                resp[i] = std::nullopt;
+        }
+    }
+#endif
+    return status;
 }
 
 nixl_status_t
@@ -523,6 +557,10 @@ nixlDocaMemosEngine::prepXfer(const nixl_xfer_op_t &operation,
         if (!kv_md) {
             return NIXL_ERR_INVALID_PARAM;
         }
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+        if (operation == NIXL_READ && testFaults().blockRead(testKey(kv_md->objKey)))
+            return NIXL_ERR_NOT_FOUND;
+#endif
         size_t offset = 0;
         uint64_t chunk = 0;
         do {
@@ -571,13 +609,28 @@ nixlDocaMemosEngine::postXfer(const nixl_xfer_op_t &operation,
         return NIXL_ERR_INVALID_PARAM;
     }
 
-    return progressEngine_->postXfer(req_h, operation, local, remote);
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+    if (operation == NIXL_WRITE) {
+        std::vector<std::string> keys;
+        for (const auto &key : req_h->objectKeys_) keys.push_back(testKey(key));
+        testFaults().beginWrite(req_h, std::move(keys));
+    }
+#endif
+    auto status = progressEngine_->postXfer(req_h, operation, local, remote);
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+    if (status != NIXL_IN_PROG) testFaults().finishWrite(req_h, status == NIXL_SUCCESS);
+#endif
+    return status;
 }
 
 nixl_status_t
 nixlDocaMemosEngine::checkXfer(nixlBackendReqH *handle) const {
     auto req_h = static_cast<nixlDocaMemosBackendReqH *>(handle);
-    return progressEngine_->checkXfer(req_h);
+    auto status = progressEngine_->checkXfer(req_h);
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+    if (status != NIXL_IN_PROG) testFaults().finishWrite(req_h, status == NIXL_SUCCESS);
+#endif
+    return status;
 }
 
 nixl_status_t
@@ -589,5 +642,8 @@ nixlDocaMemosEngine::releaseReqH(nixlBackendReqH *handle) const {
 
     NIXL_DEBUG << "Releasing request handle with " << req_h->totalTasks_ << " tasks";
 
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+    testFaults().finishWrite(req_h, false);
+#endif
     return progressEngine_->releaseRequest(req_h);
 }
