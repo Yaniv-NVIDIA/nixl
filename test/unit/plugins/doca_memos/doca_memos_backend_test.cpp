@@ -2563,3 +2563,121 @@ TEST_F(DocMemosBackendTest, UnknownTransferLimitRequiresOverride) {
         }
     }
 }
+
+#ifdef NIXL_DOCA_MEMOS_HAS_XFER_EVENTS
+TEST_P(MemosSplitTest, EntryEventsPreserveNeighborsWhenOneFragmentFails) {
+    for (bool short_fragment : {false, true}) {
+        SCOPED_TRACE(short_fragment ? "short fragment" : "missing fragment");
+        nixl_meta_dlist_t local(DRAM_SEG), remote(OBJ_SEG);
+        std::vector<std::vector<uint8_t>> values(3, std::vector<uint8_t>(20480));
+        std::vector<nixlBackendMD *> metadata;
+        for (size_t i = 0; i < values.size(); ++i) {
+            std::fill(values[i].begin(), values[i].end(), i + 1);
+            nixlMetaDesc src, dst;
+            src.addr = reinterpret_cast<uintptr_t>(values[i].data());
+            src.len = values[i].size();
+            dst.len = src.len;
+            dst.devId = i;
+            dst.metadataP = registerMemory(i, "events_" + std::to_string(i));
+            metadata.push_back(dst.metadataP);
+            local.addDesc(src);
+            remote.addDesc(dst);
+        }
+        nixlBackendReqH *write = nullptr;
+        ASSERT_EQ(engine_->prepXfer(NIXL_WRITE, local, remote, "", write), NIXL_SUCCESS);
+        ASSERT_GE(engine_->postXfer(NIXL_WRITE, local, remote, "", write), NIXL_SUCCESS);
+        ASSERT_EQ(waitForCompletion(write), NIXL_SUCCESS);
+        ASSERT_EQ(releaseWhenDrained(write), NIXL_SUCCESS);
+        {
+            auto lock = DocaMockControl::lock();
+            auto &store = DocaMockControl::instance().kv_store;
+            auto fragment = std::find_if(store.begin(), store.end(), [](const auto &entry) {
+                return entry.first != "events_1" && !entry.second.empty() && entry.second[0] == 2;
+            });
+            ASSERT_NE(fragment, store.end());
+            if (short_fragment) {
+                fragment->second.resize(1);
+            } else {
+                store.erase(fragment);
+            }
+        }
+        for (auto &value : values) {
+            std::fill(value.begin(), value.end(), 0);
+        }
+        nixl_opt_b_args_t options;
+        options.trackFlags = NIXL_XFER_TRACK_ERRORS | NIXL_XFER_TRACK_SUCCESSES;
+        nixlBackendReqH *read = nullptr;
+        ASSERT_EQ(engine_->prepXfer(NIXL_READ, local, remote, "", read, &options), NIXL_SUCCESS);
+        ASSERT_GE(engine_->postXfer(NIXL_READ, local, remote, "", read, &options), NIXL_SUCCESS);
+        nixl_xfer_entry_events_t events;
+        nixl_status_t status = NIXL_IN_PROG;
+        for (int i = 0; i < 2000 && status == NIXL_IN_PROG; ++i) {
+            status = engine_->checkXferEvents(read, events);
+            std::this_thread::sleep_for(std::chrono::microseconds(100));
+        }
+        EXPECT_EQ(status, NIXL_ERR_BACKEND);
+        ASSERT_EQ(events.size(), 3);
+        std::vector<nixl_status_t> outcomes(3, NIXL_IN_PROG);
+        for (const auto &event : events) {
+            outcomes.at(event.index) = event.status;
+        }
+        EXPECT_EQ(outcomes,
+                  (std::vector<nixl_status_t>{NIXL_SUCCESS, NIXL_ERR_BACKEND, NIXL_SUCCESS}));
+        EXPECT_EQ(values[0], std::vector<uint8_t>(20480, 1));
+        EXPECT_EQ(values[2], std::vector<uint8_t>(20480, 3));
+        events.clear();
+        EXPECT_EQ(engine_->checkXferEvents(read, events), NIXL_ERR_BACKEND);
+        EXPECT_TRUE(events.empty());
+        EXPECT_EQ(releaseWhenDrained(read), NIXL_SUCCESS);
+        for (auto *md : metadata) {
+            EXPECT_EQ(engine_->deregisterMem(md), NIXL_SUCCESS);
+        }
+    }
+}
+
+TEST_F(DocMemosBackendTest, ErrorEventDoesNotCompleteOutstandingNeighbors) {
+    createEngine();
+    auto &mock = DocaMockControl::instance();
+    mock.auto_complete_tasks = false;
+    xferBuffers x;
+    buildXfer(x, 3, 10, "event_");
+    nixl_opt_b_args_t options;
+    options.trackFlags = NIXL_XFER_TRACK_ERRORS | NIXL_XFER_TRACK_SUCCESSES;
+    nixlBackendReqH *handle = nullptr;
+    ASSERT_EQ(engine_->prepXfer(NIXL_READ, x.local, x.remote, "", handle, &options), NIXL_SUCCESS);
+    ASSERT_EQ(engine_->postXfer(NIXL_READ, x.local, x.remote, "", handle, &options), NIXL_IN_PROG);
+    auto finish = [&](bool error) {
+        auto *task = mock.submitted_tasks.front();
+        mock.submitted_tasks.erase(mock.submitted_tasks.begin());
+        mock.submitted_task_user_data.erase(mock.submitted_task_user_data.begin());
+        if (error) {
+            task->status = DOCA_ERROR_NOT_FOUND;
+            mock.retrieve_error_cb(
+                static_cast<doca_kv_io_task_retrieve *>(task), task->user_data, {});
+        } else {
+            task->result_value_len = 1024;
+            mock.retrieve_completion_cb(
+                static_cast<doca_kv_io_task_retrieve *>(task), task->user_data, {});
+        }
+    };
+    finish(true);
+    nixl_xfer_entry_events_t events;
+    EXPECT_EQ(engine_->checkXferEvents(handle, events), NIXL_IN_PROG);
+    ASSERT_EQ(events.size(), 1);
+    EXPECT_EQ(events.front().index, 0);
+    EXPECT_EQ(events.front().status, NIXL_ERR_BACKEND);
+    EXPECT_EQ(mock.submitted_tasks.size(), 2);
+    finish(false);
+    EXPECT_EQ(engine_->checkXferEvents(handle, events), NIXL_IN_PROG);
+    finish(false);
+    EXPECT_EQ(engine_->checkXferEvents(handle, events), NIXL_ERR_BACKEND);
+    EXPECT_EQ(events.size(), 3);
+    EXPECT_EQ(releaseWhenDrained(handle), NIXL_SUCCESS);
+    for (auto *md : x.mds) {
+        EXPECT_EQ(engine_->deregisterMem(md), NIXL_SUCCESS);
+    }
+    for (void *buffer : x.buffers) {
+        free(buffer);
+    }
+}
+#endif

@@ -323,3 +323,17 @@ The `num_tasks` parameter controls the DOCA task pool size:
 - Progress engine is not being polled (if no progress thread)
 - Device is unresponsive or overloaded
 - Check DOCA logs for hardware issues
+
+### Per-entry transfer results
+
+Optional per-entry reporting depends on
+[NIXL #1274](https://github.com/ai-dynamo/nixl/pull/1274). Meson detects its
+`trackFlags` API; builds without it retain scalar transfer status. When the
+caller requests tracking, `checkXferEvents` emits original-descriptor indices,
+not physical DOCA task indices. A split object is successful only after every
+fragment succeeds with its expected byte count. A missing, failed, short or
+unsubmitted fragment fails that object; independent objects retain success.
+Events are consumed once under a dedicated mutex. Scalar completion remains
+pending until every submitted callback has freed its task, including after
+submission failure or cancellation. The agent can expose intermediate errors
+as `NIXL_IN_PROG_WITH_ERR`, which callers must continue polling.

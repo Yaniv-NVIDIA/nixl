@@ -49,7 +49,7 @@ doca_memos_backend_test = executable(
         doca_kv_dep.partial_dependency(includes: true, compile_args: true),
         doca_common_dep.partial_dependency(includes: true, compile_args: true),
     ],
-    cpp_args: [
+    cpp_args: doca_memos_event_args + [
         '-DDOCA_ALLOW_EXPERIMENTAL_API',
         '-DNIXL_UNIT_TEST',  # Optional: can be used to ifdef test-specific code
     ],
@@ -61,3 +61,9 @@ doca_memos_backend_test = executable(
 test('doca_memos_backend_unit_test', doca_memos_backend_test,
      timeout: 60,
      suite: ['unit', 'plugins', 'doca_memos'])
+
+entry_results_test = executable('doca_memos_entry_results_test',
+    'entry_results_standalone.cpp',
+    include_directories: [nixl_inc_dirs, include_directories('../../../../src/plugins/doca_memos')],
+    dependencies: dependency('threads'))
+test('doca_memos_entry_results', entry_results_test, suite: ['unit', 'plugins', 'doca_memos'])

@@ -26,6 +26,7 @@
 #include <sys/uio.h> // for struct iovec
 #include "backend/backend_engine.h"
 #include "doca_memos_progress_engine.h"
+#include "doca_memos_entry_results.h"
 
 // Forward declarations for DOCA types
 struct doca_kv_dev;
@@ -92,7 +93,14 @@ public:
           storedRemote_(std::move(other.storedRemote_)),
           valueIovecs_(std::move(other.valueIovecs_)),
           objectKeys_(std::move(other.objectKeys_)),
-          taskContexts_(std::move(other.taskContexts_)) {}
+          taskContexts_(std::move(other.taskContexts_)),
+          entryResults_(std::move(other.entryResults_))
+#ifdef NIXL_DOCA_MEMOS_HAS_XFER_EVENTS
+          ,
+          trackFlags_(other.trackFlags_)
+#endif
+    {
+    }
 
     nixlDocaMemosBackendReqH(const nixlDocaMemosBackendReqH &) = delete;
     nixlDocaMemosBackendReqH &
@@ -143,6 +151,10 @@ private:
     std::vector<struct iovec> valueIovecs_;
     std::vector<docaMemosKey> objectKeys_;
     std::vector<docaMemosTaskContext> taskContexts_;
+    std::unique_ptr<nixlDocaMemosEntryResults> entryResults_;
+#ifdef NIXL_DOCA_MEMOS_HAS_XFER_EVENTS
+    nixl_xfer_track_flags_t trackFlags_ = 0;
+#endif
 };
 
 class nixlDocaMemosEngine : public nixlBackendEngine {
@@ -197,6 +209,11 @@ public:
 
     nixl_status_t
     checkXfer(nixlBackendReqH *handle) const override;
+
+#ifdef NIXL_DOCA_MEMOS_HAS_XFER_EVENTS
+    nixl_status_t
+    checkXferEvents(nixlBackendReqH *handle, nixl_xfer_entry_events_t &events) const override;
+#endif
 
     nixl_status_t
     releaseReqH(nixlBackendReqH *handle) const override;

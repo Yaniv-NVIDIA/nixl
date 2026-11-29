@@ -54,6 +54,9 @@ nixlDocaMemosProgressEngine::handleSubmissionFailure(nixlDocaMemosBackendReqH *r
     // Tasks beyond this point were never submitted and will never generate
     // callbacks. Adjust totalTasks_ so the in-flight tasks plus this failure
     // can reach the completion threshold.
+    if (req_h->entryResults_) {
+        req_h->entryResults_->failUnsubmitted(req_h->submittedTasks_, status);
+    }
     req_h->totalTasks_ = req_h->submittedTasks_ + 1;
     req_h->completedTasks_++;
 
@@ -74,6 +77,9 @@ nixlDocaMemosProgressEngine::publishIfComplete(nixlDocaMemosBackendReqH *req_h) 
 
 void
 nixlDocaMemosProgressEngine::dropUnsubmittedTasks(nixlDocaMemosBackendReqH *req_h) {
+    if (req_h->entryResults_) {
+        req_h->entryResults_->failUnsubmitted(req_h->submittedTasks_, NIXL_ERR_CANCELED);
+    }
     req_h->totalTasks_ = req_h->submittedTasks_;
     publishIfComplete(req_h);
 }
@@ -115,6 +121,7 @@ nixlDocaMemosProgressEngine::taskCompletionCallback(
         // that changes how cancellations are reaped must preserve that.
         bool is_cancelled = req_h->cancelled_.load(std::memory_order_relaxed);
 
+        nixl_status_t entry_status = is_cancelled ? NIXL_ERR_CANCELED : NIXL_SUCCESS;
         if (!is_cancelled) {
             if (req_h->isExistQuery_) {
                 req_h->taskResult_.store(static_cast<int>(DOCA_SUCCESS), std::memory_order_release);
@@ -122,6 +129,7 @@ nixlDocaMemosProgressEngine::taskCompletionCallback(
             } else if (task_ctx->isRetrieve) {
                 uint32_t result_len = doca_kv_io_task_retrieve_get_result_value_len(retrieve_task);
                 if (result_len != task_ctx->expectedValueLen) {
+                    entry_status = NIXL_ERR_BACKEND;
                     // The caller cannot tell which bytes of a partial read are valid.
                     NIXL_ERROR << "Task " << task_index << " retrieved " << result_len
                                << " bytes, expected " << task_ctx->expectedValueLen;
@@ -137,6 +145,12 @@ nixlDocaMemosProgressEngine::taskCompletionCallback(
             }
         }
 
+        if (req_h->entryResults_) {
+            req_h->entryResults_->complete(task_index, entry_status);
+        }
+
+        doca_task_free(task);
+        task = nullptr;
         if (++req_h->completedTasks_ >= req_h->totalTasks_) {
             if (!is_cancelled && req_h->overallStatus_ == NIXL_IN_PROG) {
                 req_h->overallStatus_ = NIXL_SUCCESS;
@@ -144,7 +158,9 @@ nixlDocaMemosProgressEngine::taskCompletionCallback(
             req_h->allTasksCompleted_.store(true, std::memory_order_release);
         }
     }
-    doca_task_free(task);
+    if (task) {
+        doca_task_free(task);
+    }
 }
 
 void
@@ -238,6 +254,13 @@ nixlDocaMemosProgressEngine::taskErrorCallback(struct doca_task *task,
             }
         }
 
+        if (req_h->entryResults_) {
+            req_h->entryResults_->complete(task_index,
+                                           is_cancelled ? NIXL_ERR_CANCELED : NIXL_ERR_BACKEND);
+        }
+
+        doca_task_free(task);
+        task = nullptr;
         if (++req_h->completedTasks_ >= req_h->totalTasks_) {
             if (!is_cancelled && req_h->overallStatus_ == NIXL_IN_PROG) {
                 req_h->overallStatus_ = NIXL_SUCCESS;
@@ -245,7 +268,9 @@ nixlDocaMemosProgressEngine::taskErrorCallback(struct doca_task *task,
             req_h->allTasksCompleted_.store(true, std::memory_order_release);
         }
     }
-    doca_task_free(task);
+    if (task) {
+        doca_task_free(task);
+    }
 }
 
 nixlDocaMemosProgressEngine::nixlDocaMemosProgressEngine(struct doca_kv_nvme_kernel_dev *nvme_kvdev,
@@ -569,6 +594,9 @@ nixlNoThreadProgressEngine::postXfer(nixlDocaMemosBackendReqH *req_h,
                                      const nixl_meta_dlist_t &remote) const {
     NIXL_LOCK_GUARD(lock_);
 
+    if (req_h->entryResults_) {
+        req_h->entryResults_->reset();
+    }
     req_h->totalTasks_ = req_h->valueIovecs_.size();
     req_h->submittedTasks_ = 0;
     req_h->completedTasks_ = 0;
@@ -851,6 +879,9 @@ nixlThreadedProgressEngine::postXfer(nixlDocaMemosBackendReqH *req_h,
             return NIXL_ERR_REPOST_ACTIVE;
         }
 
+        if (req_h->entryResults_) {
+            req_h->entryResults_->reset();
+        }
         req_h->totalTasks_ = req_h->valueIovecs_.size();
         req_h->submittedTasks_ = 0;
         req_h->completedTasks_ = 0;

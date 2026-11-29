@@ -25,6 +25,15 @@ doca_memos_backend_sources = files(
     'doca_memos_progress_engine.h',
 )
 
+# Feature-detect the dependency API instead of requiring it on legacy builds.
+doca_memos_event_args = []
+if cpp.has_member('nixlBackendOptionalArgs', 'trackFlags',
+                  prefix: '#include "backend/backend_engine.h"',
+                  include_directories: nixl_inc_dirs,
+                  dependencies: [nixl_common_dep])
+    doca_memos_event_args = ['-DNIXL_DOCA_MEMOS_HAS_XFER_EVENTS']
+endif
+
 doca_memos_sources = [
     doca_memos_backend_sources,
     files('doca_memos_plugin.cpp'),
@@ -48,7 +57,7 @@ doca_plugin_deps = plugin_deps + [thread_dep, doca_kv_dep, doca_common_dep, libb
 
 compile_defs = []
 compile_flags = []
-doca_memos_cpp_args = compile_defs + ['-DDOCA_ALLOW_EXPERIMENTAL_API']
+doca_memos_cpp_args = compile_defs + doca_memos_event_args + ['-DDOCA_ALLOW_EXPERIMENTAL_API']
 
 if 'DOCA_MEMOS' in static_plugins
     doca_memos_backend_lib = static_library(

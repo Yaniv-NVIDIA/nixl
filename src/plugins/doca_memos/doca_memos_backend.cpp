@@ -552,6 +552,9 @@ nixlDocaMemosEngine::prepXfer(const nixl_xfer_op_t &operation,
     auto req_h = std::make_unique<nixlDocaMemosBackendReqH>(0);
     // PoC: all writers/readers must use the same chunk size. No stored metadata.
     const size_t chunk_size = chunkSize_;
+#ifdef NIXL_DOCA_MEMOS_HAS_XFER_EVENTS
+    std::vector<size_t> task_to_entry;
+#endif
     for (int i = 0; i < desc_count; i++) {
         const auto &local_desc = local[i];
         if (local_desc.len > chunk_size && maxKeyLen_ < DOCA_MEMOS_MAX_OBJECT_KEY_LEN) {
@@ -562,8 +565,9 @@ nixlDocaMemosEngine::prepXfer(const nixl_xfer_op_t &operation,
             return NIXL_ERR_INVALID_PARAM;
         }
 #ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
-        if (operation == NIXL_READ && testFaults().blockRead(testKey(kv_md->objKey)))
+        if (operation == NIXL_READ && testFaults().blockRead(testKey(kv_md->objKey))) {
             return NIXL_ERR_NOT_FOUND;
+        }
 #endif
         size_t offset = 0;
         uint64_t chunk = 0;
@@ -581,6 +585,11 @@ nixlDocaMemosEngine::prepXfer(const nixl_xfer_op_t &operation,
                 }
             }
             const size_t length = std::min(chunk_size, local_desc.len - offset);
+#ifdef NIXL_DOCA_MEMOS_HAS_XFER_EVENTS
+            if (opt_args && opt_args->trackFlags) {
+                task_to_entry.push_back(i);
+            }
+#endif
             req_h->objectKeys_.push_back(key);
             req_h->valueIovecs_.push_back(
                 {reinterpret_cast<void *>(local_desc.addr + offset), length});
@@ -589,6 +598,13 @@ nixlDocaMemosEngine::prepXfer(const nixl_xfer_op_t &operation,
         } while (offset < local_desc.len);
     }
     req_h->taskContexts_.resize(req_h->valueIovecs_.size());
+#ifdef NIXL_DOCA_MEMOS_HAS_XFER_EVENTS
+    req_h->trackFlags_ = opt_args ? opt_args->trackFlags : 0;
+    if (req_h->trackFlags_) {
+        req_h->entryResults_ =
+            std::make_unique<nixlDocaMemosEntryResults>(std::move(task_to_entry), desc_count);
+    }
+#endif
     NIXL_DEBUG << "Prepared transfer: operation=" << operation << ", " << req_h->valueIovecs_.size()
                << " tasks";
     handle = req_h.release();
@@ -606,6 +622,10 @@ nixlDocaMemosEngine::postXfer(const nixl_xfer_op_t &operation,
     auto req_h = static_cast<nixlDocaMemosBackendReqH *>(handle);
     if (!req_h) {
         return NIXL_ERR_INVALID_PARAM;
+    }
+
+    if (req_h->posted_ && !req_h->allTasksCompleted()) {
+        return NIXL_ERR_REPOST_ACTIVE;
     }
 
     if (operation != NIXL_WRITE && operation != NIXL_READ) {
@@ -636,6 +656,29 @@ nixlDocaMemosEngine::checkXfer(nixlBackendReqH *handle) const {
 #endif
     return status;
 }
+
+#ifdef NIXL_DOCA_MEMOS_HAS_XFER_EVENTS
+nixl_status_t
+nixlDocaMemosEngine::checkXferEvents(nixlBackendReqH *handle,
+                                     nixl_xfer_entry_events_t &events) const {
+    auto *req_h = static_cast<nixlDocaMemosBackendReqH *>(handle);
+    if (!req_h || !req_h->trackFlags_) {
+        return NIXL_ERR_INVALID_PARAM;
+    }
+    // The scalar path progresses DOCA and stays pending until every submitted
+    // callback drains. The agent translates pending + error events to
+    // NIXL_IN_PROG_WITH_ERR; the backend must not cache it as terminal.
+    const auto status = checkXfer(handle);
+    for (const auto &[index, result] : req_h->entryResults_->take()) {
+        const auto flag =
+            result == NIXL_SUCCESS ? NIXL_XFER_TRACK_SUCCESSES : NIXL_XFER_TRACK_ERRORS;
+        if (req_h->trackFlags_ & flag) {
+            events.push_back({index, result});
+        }
+    }
+    return status;
+}
+#endif
 
 nixl_status_t
 nixlDocaMemosEngine::releaseReqH(nixlBackendReqH *handle) const {
