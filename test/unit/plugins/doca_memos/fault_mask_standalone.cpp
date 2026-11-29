@@ -10,9 +10,9 @@
 int main() {
     auto path = std::filesystem::temp_directory_path() /
                 ("nixl-cmx-fault-" + std::to_string(getpid()));
-    auto arm = [&](const char *generation, int grace) {
+    auto arm = [&](const char *generation, int grace, bool repeat = false) {
         std::ofstream out(path);
-        out << "generation " << generation << "\naabb " << grace << '\n';
+        out << "generation " << generation << "\naabb " << grace << (repeat ? " repeat" : "") << '\n';
     };
     arm("one", 1);
     nixl::testing::CmxFaultMask mask(path.string());
@@ -27,6 +27,7 @@ int main() {
     int old = 0;
     mask.beginWrite(&old, {"aabb"});
     arm("two", 0);
+    mask.refresh();
     assert(mask.maskExists("aabb", true));
     mask.finishWrite(&old, true); // An old PUT cannot clear a newly armed loss.
     assert(mask.blockRead("aabb"));
@@ -36,12 +37,19 @@ int main() {
     assert(!mask.maskExists("aabb", true));
     assert(!mask.blockRead("aabb"));
     arm("three", 0);
+    mask.refresh();
     std::vector<std::thread> threads;
     for (int i = 0; i < 8; ++i)
         threads.emplace_back([&] { assert(mask.maskExists("aabb", true)); });
     for (auto &thread : threads) thread.join();
     // A genuine negative response never becomes a positive response.
     assert(!mask.maskExists("ccdd", false));
+    arm("repeat", 0, true);
+    mask.refresh();
+    assert(mask.maskExists("aabb", true));
+    mask.beginWrite(&committed, {"aabb"});
+    mask.finishWrite(&committed, true);
+    assert(mask.maskExists("aabb", true));
     std::filesystem::remove(path);
     nixl::testing::CmxFaultMask disabled("");
     assert(!disabled.maskExists("aabb", true));

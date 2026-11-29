@@ -39,11 +39,12 @@ if __name__ == "__main__":
     p.add_argument("--seed", type=int, default=20261129)
     p.add_argument("--generation", required=True)
     p.add_argument("--grace-queries", type=int, choices=[0, 1], default=0)
+    p.add_argument("--repeat", action="store_true", help="Re-arm loss after each successful PUT for repeated prompts")
     a = p.parse_args()
     if not a.generation or any(c.isspace() for c in a.generation):
         p.error("generation must be a nonempty token")
     chosen = select(json.loads(a.input.read_text()), a.every, a.seed)
-    text = f'generation {a.generation}\n' + ''.join(f'{key} {a.grace_queries}\n' for _, key in chosen)
+    text = f'generation {a.generation}\n' + ''.join(f'{key} {a.grace_queries}' + (' repeat' if a.repeat else '') + '\n' for _, key in chosen)
     temp = a.output.with_suffix(a.output.suffix + ".tmp")
     temp.write_text(text)
     temp.replace(a.output)

@@ -510,6 +510,7 @@ nixlDocaMemosEngine::queryMem(const nixl_reg_dlist_t &descs,
     auto status = progressEngine_->queryMem(descs, resp, convertKeyTo128bit_, maxKeyLen_);
 #ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
     if (status == NIXL_SUCCESS) {
+        testFaults().refresh();
         for (int i = 0; i < descs.descCount(); ++i) {
             docaMemosKey key;
             if (resolveMemosKey(descs[i].devId, descs[i].metaInfo, key,
@@ -545,6 +546,9 @@ nixlDocaMemosEngine::prepXfer(const nixl_xfer_op_t &operation,
         return NIXL_ERR_INVALID_PARAM;
     }
 
+#ifdef NIXL_DOCA_MEMOS_TEST_FAULT_INJECTION
+    testFaults().refresh();
+#endif
     auto req_h = std::make_unique<nixlDocaMemosBackendReqH>(0);
     // PoC: all writers/readers must use the same chunk size. No stored metadata.
     const size_t chunk_size = chunkSize_;
